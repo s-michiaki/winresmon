@@ -836,6 +836,7 @@ def selftest():
                 f"drive {d['number']}: {d['name']} {d['media']}/{d['bus']} {d['size'] // 10**9}GB health={d['health_text']} "
                 f"verdict={d['verdict']} life={d['life_left']} temp={d['temperature']} poh={d['power_on_hours']} "
                 f"rel={'yes' if d['reliability'] else 'no'} smart={(d['smart'] or {}).get('kind')} smart_err={d['smart_error']}")
+        assert any(d["health_text"] != "不明" and not d["bus"].startswith("不明") for d in dv["disks"]), "disk enums not parsed"
         cvol = next(v for v in dv["volumes"] if v["letter"] == "C")
         result["steps"].append(f"drives ok volumes={[v['letter'] for v in dv['volumes']]} trim={dv['trim']} "
                                f"task={dv['task']} lastopt(C)={cvol['last_optimized']} errors={dv['errors']}")

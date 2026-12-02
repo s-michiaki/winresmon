@@ -28,6 +28,27 @@ BUS_TYPES = {1: "SCSI", 2: "ATAPI", 3: "ATA", 4: "IEEE 1394", 5: "SSA", 6: "Fibr
              16: "記憶域スペース", 17: "NVMe", 18: "SCM", 19: "UFS"}
 HEALTH = {0: "良好", 1: "警告", 2: "異常", 5: "不明"}
 
+# PowerShell は環境によって列挙値を数値ではなく名前（"SSD"・"NVMe"・"Healthy" など）で返すので、数値に揃える
+_MEDIA_BY_NAME = {"unspecified": 0, "hdd": 3, "ssd": 4, "scm": 5}
+_BUS_BY_NAME = {"unknown": 0, "scsi": 1, "atapi": 2, "ata": 3, "1394": 4, "ieee 1394": 4, "ssa": 5, "fibre channel": 6,
+                "usb": 7, "raid": 8, "iscsi": 9, "sas": 10, "sata": 11, "sd": 12, "mmc": 13, "virtual": 14,
+                "file backed virtual": 15, "filebackedvirtual": 15, "storage spaces": 16, "spaces": 16, "nvme": 17,
+                "scm": 18, "ufs": 19}
+_HEALTH_BY_NAME = {"healthy": 0, "warning": 1, "unhealthy": 2, "unknown": 5}
+
+
+def _enum(v, by_name):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, str):
+        t = v.strip()
+        if t.isdigit():
+            return int(t)
+        return by_name.get(t.lower())
+    return None
+
 
 # ---------------------------------------------------------------------------
 # PowerShell（CIM・イベントログ・タスク）
@@ -372,14 +393,15 @@ class DriveHealth:
 
     def _disk(self, d):
         num = str(d.get("DeviceId"))
-        media = MEDIA_TYPES.get(d.get("MediaType"), "不明")
-        bus_no = d.get("BusType")
-        bus = BUS_TYPES.get(bus_no, f"不明({bus_no})")
+        media = MEDIA_TYPES.get(_enum(d.get("MediaType"), _MEDIA_BY_NAME), "不明")
+        bus_no = _enum(d.get("BusType"), _BUS_BY_NAME)
+        bus = BUS_TYPES.get(bus_no, str(d.get("BusType") or "不明"))
+        health_no = _enum(d.get("HealthStatus"), _HEALTH_BY_NAME)
         rel = d.get("Reliability") or None
         disk = {"number": num, "name": (d.get("FriendlyName") or d.get("Model") or f"Disk {num}").strip(),
                 "model": d.get("Model"), "serial": d.get("SerialNumber"), "firmware": d.get("FirmwareVersion"),
                 "media": media, "bus": bus, "size": d.get("Size") or 0, "rpm": d.get("SpindleSpeed"),
-                "health_status": d.get("HealthStatus"), "health_text": HEALTH.get(d.get("HealthStatus"), "不明"),
+                "health_status": health_no, "health_text": HEALTH.get(health_no, "不明"),
                 "letters": sorted(_list(d.get("Letters"))), "reliability": rel, "smart": None, "smart_error": None}
 
         if self.admin:
