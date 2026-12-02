@@ -436,7 +436,7 @@ def delete_snapshot(snap_id):
 collector = None
 scanner = Scanner()
 net = None  # netmon.NetMonitor
-drives = None  # diskhealth.DriveHealth
+diskmon = None  # diskhealth.DriveHealth
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -499,12 +499,12 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/snapshot":
             d = load_snapshot(q.get("id", [""])[0])
             self._json(d if d else {"error": "not found"}, 200 if d else 404)
-        elif p == "/api/drives":
+        elif p == "/api/diskhealth":
             # シリアル番号などを含むので、画面に埋め込んだ合言葉がある場合だけ返す
             if not self._token_ok():
                 return self._json({"error": "forbidden"}, 403)
-            d = dict(drives.get(refresh=q.get("refresh", ["0"])[0] == "1"))
-            d["analysis"] = drives.analysis_status()
+            d = dict(diskmon.get(refresh=q.get("refresh", ["0"])[0] == "1"))
+            d["analysis"] = diskmon.analysis_status()
             self._json(d)
         elif p.startswith("/api/net"):
             # 通信先はプライバシーに関わるので、画面に埋め込んだ合言葉がある場合だけ返す
@@ -568,12 +568,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": bool(ok)})
         elif u.path == "/api/snapshot/delete":
             self._json({"ok": delete_snapshot(data.get("id", ""))})
-        elif u.path == "/api/drives/analyze":
+        elif u.path == "/api/diskhealth/analyze":
             try:
-                self._json({"ok": True, "status": drives.analyze(data.get("letter", ""))})
+                self._json({"ok": True, "status": diskmon.analyze(data.get("letter", ""))})
             except (ValueError, PermissionError) as e:
                 self._json({"ok": False, "message": str(e)}, 400)
-        elif u.path == "/api/drives/optimizer":
+        elif u.path == "/api/diskhealth/optimizer":
             # Windows の「ドライブの最適化」を開く（実行はユーザーがそこで行う）
             try:
                 import subprocess
@@ -622,7 +622,7 @@ def selftest():
     import urllib.request
     import urllib.parse
     import urllib.error
-    global collector, net, drives
+    global collector, net, diskmon
     result = {"ok": False, "steps": []}
     try:
         collector = StatsCollector(0.5)
@@ -822,13 +822,13 @@ def selftest():
         net.close()
 
         # --- ドライブ ---
-        drives = diskhealth.DriveHealth(admin)
+        diskmon = diskhealth.DriveHealth(admin)
         try:
-            urllib.request.urlopen(base + "/api/drives", timeout=10)
-            raise AssertionError("/api/drives without token must be refused")
+            urllib.request.urlopen(base + "/api/diskhealth", timeout=10)
+            raise AssertionError("/api/diskhealth without token must be refused")
         except urllib.error.HTTPError as e:
-            assert e.code == 403, f"/api/drives without token: {e.code}"
-        dv = gett("/api/drives?refresh=1")
+            assert e.code == 403, f"/api/diskhealth without token: {e.code}"
+        dv = gett("/api/diskhealth?refresh=1")
         assert dv["disks"], f"no disks {dv['errors']}"
         assert any(v["letter"] == "C" for v in dv["volumes"]), f"no C: volume {dv['volumes']}"
         for d in dv["disks"]:
@@ -841,11 +841,11 @@ def selftest():
                                f"task={dv['task']} lastopt(C)={cvol['last_optimized']} errors={dv['errors']}")
         assert dv["task"] is not None, "ScheduledDefrag task not found"
         if admin:
-            st, r = post("/api/drives/analyze", {"letter": "C"})
+            st, r = post("/api/diskhealth/analyze", {"letter": "C"})
             assert st == 200 and r["ok"], f"analyze start {r}"
             t0 = time.time()
             while time.time() - t0 < 900:
-                a = gett("/api/drives")["analysis"].get("C", {})
+                a = gett("/api/diskhealth")["analysis"].get("C", {})
                 if a.get("state") != "running":
                     break
                 time.sleep(3)
@@ -868,7 +868,7 @@ def selftest():
 
 
 def main():
-    global collector, net, drives
+    global collector, net, diskmon
     if "--selftest" in sys.argv:
         sys.exit(selftest())
 
@@ -880,7 +880,7 @@ def main():
 
     collector = StatsCollector(1.0)
     net = netmon.NetMonitor(DATA_DIR, NETDATA_DIR, agent_exe=_agent_exe(), admin=is_admin())
-    drives = diskhealth.DriveHealth(is_admin())
+    diskmon = diskhealth.DriveHealth(is_admin())
     server = _make_server()
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"{APP_NAME} {APP_VERSION} 起動: {url}  データ: {DATA_DIR}")

@@ -94,6 +94,34 @@
   .modal label.opt.on{border-color:var(--accent);background:#1c2a36}
   .warnbox{margin-top:10px;padding:8px 10px;border-radius:8px;background:#3a1a22;border:1px solid var(--bad);font-size:12px}
   .okmsg{color:var(--down)} .ngmsg{color:var(--bad)}
+  /* ---------- ドライブ ---------- */
+  .dv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:12px}
+  .dv-card{display:flex;flex-direction:column;gap:10px}
+  .dv-head{display:flex;gap:10px;align-items:flex-start}
+  .dv-head h3{margin:0;font-size:15px;color:var(--text);text-transform:none;letter-spacing:0}
+  .dv-badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+  .chip{font-size:11px;padding:2px 8px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+  .verdict{margin-left:auto;font-size:13px;font-weight:700;padding:4px 12px;border-radius:12px;white-space:nowrap}
+  .v-good{background:#173a2a;color:#6fe3a8;border:1px solid #2f7a55}
+  .v-warn{background:#3a3014;color:#ffd166;border:1px solid #8a6d1f}
+  .v-bad{background:#3d1820;color:#ff8a9a;border:1px solid #9a2f43}
+  .v-unk{background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+  .dv-body{display:grid;grid-template-columns:150px 1fr;gap:14px;align-items:center}
+  .ring{width:130px;height:130px;border-radius:50%;display:grid;place-items:center;position:relative}
+  .ring::after{content:"";position:absolute;inset:12px;border-radius:50%;background:var(--panel)}
+  .ring .in{position:relative;z-index:1;text-align:center}
+  .ring .pct{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+  .ring .lbl{font-size:11px;color:var(--muted)}
+  .dv-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+  .dv-kv div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--line);padding:3px 0;font-size:13px}
+  .dv-kv span{color:var(--muted)} .dv-kv b{font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+  .dv-reasons{margin:0;padding-left:18px;font-size:13px;color:#ffd166}
+  .dv-note{font-size:12px;color:var(--muted)}
+  details.smart summary{cursor:pointer;font-size:12px;color:var(--muted)}
+  details.smart table{margin-top:6px}
+  .ubar{height:6px;background:var(--panel2);border-radius:3px;overflow:hidden;min-width:120px}
+  .ubar i{display:block;height:100%;background:var(--accent)}
+  .stale{color:#ffd166}
   /* ---------- 通信 ---------- */
   .subtabs{display:flex;gap:4px;margin-bottom:10px}
   .net-banner{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;background:#3a2f14;border:1px solid var(--warn);margin-bottom:10px;font-size:13px}
@@ -143,6 +171,7 @@
   <div class="tabs">
     <button class="tab active" data-v="live">リアルタイム</button>
     <button class="tab" data-v="storage">ストレージ</button>
+    <button class="tab" data-v="drives">ドライブ</button>
     <button class="tab" data-v="net">通信</button>
   </div>
   <div class="sys" id="sysinfo"></div>
@@ -239,6 +268,29 @@
     </div>
     <div class="card"><h3 id="difftitle">差分（比較対象を選ぶと表示）</h3><table id="t-diff"></table></div>
   </div>
+</section>
+
+<!-- ================= ドライブ ================= -->
+<section class="view" id="v-drives">
+  <div class="net-banner hide" id="dv-banner">
+    <span>通常権限で実行中です。SSD の残り寿命・温度・SMART の詳細と、断片化の分析には管理者権限が必要です。</span>
+    <button class="btn sm" id="btn-dv-elev">🛡 管理者として再起動</button>
+  </div>
+  <div class="net-bar">
+    <h2 style="margin:0;font-size:16px">ドライブの健康状態</h2>
+    <span class="hint" id="dv-updated"></span>
+    <span style="flex:1"></span>
+    <button class="btn sm" id="btn-dv-refresh">🔄 再取得</button>
+    <button class="btn sm" id="btn-dv-opt" title="Windows の『ドライブの最適化』を開きます。最適化の実行はそちらで行ってください">🧰 Windows の「ドライブの最適化」を開く</button>
+  </div>
+  <div class="dv-grid" id="dv-disks"><div class="card hint">読み込み中…</div></div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="cardhead"><h3>最適化（デフラグ / TRIM）の状況</h3><span class="hint" id="dv-sched"></span></div>
+    <table id="t-vol"></table>
+    <div class="hint" style="margin-top:8px">SSD はデフラグ不要です。Windows は SSD に対して「再トリム（TRIM）」を行い、空き領域を SSD に知らせて性能を保ちます。HDD は断片化が進むと遅くなるため、定期的なデフラグが有効です。</div>
+  </div>
+  <div class="hint" id="dv-errors" style="margin-top:8px"></div>
 </section>
 
 <!-- ================= 通信 ================= -->
@@ -1107,6 +1159,156 @@ $('#btn-geo-update').onclick = async () => {
   $('#btn-geo-update').disabled = true; $('#geo-db-msg').textContent = 'ダウンロード中…';
   const r = await api('/api/net/geoip/update', {});
   $('#geo-db-msg').textContent = r.message; $('#btn-geo-update').disabled = false; loadGeo();
+};
+})();
+</script>
+<script>
+// ================= ドライブ =================
+(() => {
+const DV = {data:null, timer:null, loading:false};
+document.querySelectorAll('.tab[data-v]').forEach(t => t.addEventListener('click', () => {
+  if(t.dataset.v === 'drives'){ if(!DV.data) loadDrives(false); } else { clearInterval(DV.timer); DV.timer = null; }
+}));
+const VCLS = {'良好':'v-good','注意':'v-warn','警告':'v-bad','不明':'v-unk'};
+const fmtN = n => n==null ? '–' : Number(n).toLocaleString();
+function fmtHours(h){ if(h==null) return '–'; const d = h/24; return `${fmtN(h)} 時間` + (d>=365 ? `（約 ${(d/365).toFixed(1)} 年）` : d>=1 ? `（約 ${Math.round(d)} 日）` : ''); }
+function daysAgo(iso){ if(!iso) return null; return Math.floor((Date.now() - new Date(iso).getTime())/86400000); }
+function fmtDate(iso){ if(!iso) return '–'; const d = new Date(iso); return d.toLocaleString('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+function lifeColor(p){ return p>=50 ? 'var(--down)' : p>=20 ? '#ffd166' : 'var(--bad)'; }
+
+async function loadDrives(refresh){
+  if(DV.loading) return;
+  DV.loading = true; $('#btn-dv-refresh').disabled = true;
+  if(refresh) $('#dv-updated').textContent = '取得中…';
+  try { DV.data = await api('/api/diskhealth' + (refresh ? '?refresh=1' : '')); render(); }
+  catch(e){ $('#dv-disks').innerHTML = `<div class="card ngmsg">取得できませんでした：${esc(String(e))}</div>`; }
+  finally { DV.loading = false; $('#btn-dv-refresh').disabled = false; }
+}
+async function pollAnalysis(){
+  const d = await api('/api/diskhealth'); DV.data.analysis = d.analysis; renderVolumes();
+  if(!Object.values(d.analysis||{}).some(a=>a.state==='running')){ clearInterval(DV.timer); DV.timer = null; }
+}
+
+function render(){
+  const d = DV.data;
+  $('#dv-banner').classList.toggle('hide', d.admin || !d.supported);
+  $('#dv-updated').textContent = `${new Date(d.time*1000).toLocaleTimeString('ja-JP',{hour12:false})} 時点`;
+  $('#dv-disks').innerHTML = d.disks.length ? d.disks.map(diskCard).join('') : '<div class="card hint">ドライブが見つかりませんでした</div>';
+  renderVolumes();
+  const t = d.task, tr = d.trim;
+  $('#dv-sched').innerHTML = [
+    t ? `自動最適化：<b>${t.State==='Disabled'?'<span class="stale">無効</span>':'有効'}</b>（前回 ${fmtDate(t.LastRunTime)}・次回 ${fmtDate(t.NextRunTime)}）` : '',
+    tr ? `TRIM：<b>${tr.enabled?'有効':'<span class="stale">無効</span>'}</b>` : ''].filter(Boolean).join('　／　');
+  $('#dv-errors').textContent = (d.errors||[]).length ? '取得時の注意：' + d.errors.join(' / ') : '';
+}
+
+function diskCard(k){
+  const s = k.smart || {};
+  const ssd = k.media === 'SSD';
+  let ring;
+  if(k.life_left != null){
+    const c = lifeColor(k.life_left);
+    ring = `<div class="ring" style="background:conic-gradient(${c} ${k.life_left*3.6}deg, var(--panel2) 0)"><div class="in">
+      <div class="pct" style="color:${c}">${k.life_left}%</div><div class="lbl">残り寿命</div></div></div>`;
+  } else {
+    const msg = k.media==='HDD' ? 'HDD' : (!DV.data.admin && ssd) ? '管理者で<br>表示' : '残り寿命<br>取得不可';
+    ring = `<div class="ring" style="background:var(--panel2)"><div class="in"><div class="lbl" style="font-size:13px">${msg}</div></div></div>`;
+  }
+  const kv = [];
+  const add = (label, val) => { if(val!=null && val!=='–' && val!=='') kv.push(`<div><span>${label}</span><b>${val}</b></div>`); };
+  add('容量', fmtB(k.size));
+  add('温度', k.temperature!=null ? `${k.temperature} ℃` : null);
+  add('使用時間', k.power_on_hours!=null ? fmtHours(k.power_on_hours) : null);
+  add('電源投入回数', s.power_cycles!=null ? fmtN(s.power_cycles)+' 回' : null);
+  if(s.kind==='nvme'){
+    add('書き込み量', fmtB(s.data_written_bytes)); add('読み込み量', fmtB(s.data_read_bytes));
+    add('予備領域', `${s.available_spare}%（しきい値 ${s.available_spare_threshold}%）`);
+    add('摩耗（使用率）', `${s.percentage_used}%`);
+    add('不正なシャットダウン', fmtN(s.unsafe_shutdowns)+' 回'); add('メディアエラー', fmtN(s.media_errors));
+  }
+  if(s.kind==='ata'){
+    if(s.lbas_written) add('書き込み量（目安）', fmtB(s.lbas_written*512));
+    add('代替処理済みセクタ', s.reallocated!=null ? fmtN(s.reallocated) : null);
+    add('代替処理保留中', s.pending!=null ? fmtN(s.pending) : null);
+    add('回復不能セクタ', s.uncorrectable!=null ? fmtN(s.uncorrectable) : null);
+    add('CRC エラー', s.crc_errors!=null ? fmtN(s.crc_errors) : null);
+  }
+  const r = k.reliability;
+  if(r && !s.kind){
+    add('読み取りエラー', r.ReadErrorsTotal!=null ? fmtN(r.ReadErrorsTotal) : null);
+    add('書き込みエラー', r.WriteErrorsTotal!=null ? fmtN(r.WriteErrorsTotal) : null);
+    add('起動・停止回数', r.StartStopCycleCount!=null ? fmtN(r.StartStopCycleCount) : null);
+  }
+  add('Windows の判定', k.health_text);
+  let detail = '';
+  if(s.kind==='ata' && s.attributes){
+    detail = `<details class="smart"><summary>SMART 属性の詳細（${s.attributes.length} 項目）</summary><table>
+      <tr><th class="num">ID</th><th>項目</th><th class="num">現在値</th><th class="num">最悪値</th><th class="num">生の値</th></tr>
+      ${s.attributes.map(a=>`<tr><td class="num">${a.id} <span class="muted">(${a.id.toString(16).toUpperCase().padStart(2,'0')})</span></td><td>${esc(a.name)}</td>
+        <td class="num">${a.current}</td><td class="num">${a.worst}</td><td class="num mono">${fmtN(a.raw)}</td></tr>`).join('')}</table></details>`;
+  }
+  if(s.kind==='nvme'){
+    detail = `<details class="smart"><summary>NVMe SMART / Health の詳細</summary><table>
+      ${[['重大な警告', s.critical_warning ? '0x'+s.critical_warning.toString(16) : 'なし'],['温度センサー', (s.temperature_sensors||[]).map(t=>t+'℃').join(' / ')||'–'],
+         ['高温警告の累計時間', fmtN(s.warning_temp_minutes)+' 分'],['高温（危険）の累計時間', fmtN(s.critical_temp_minutes)+' 分'],
+         ['エラーログ件数', fmtN(s.error_log_entries)]].map(([a,b])=>`<tr><td>${a}</td><td class="num">${esc(String(b))}</td></tr>`).join('')}</table></details>`;
+  }
+  const reasons = k.reasons && k.reasons.length ? `<ul class="dv-reasons">${k.reasons.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const note = k.smart_error ? `<div class="dv-note">SMART：${esc(k.smart_error)}</div>`
+    : (ssd && s.kind==='ata' && s.life_attr==null) ? '<div class="dv-note">このドライブは残り寿命の項目を公開していません</div>'
+    : (s.kind==='ata' && s.life_attr) ? `<div class="dv-note">残り寿命は SMART 属性 ${s.life_attr}（${esc((s.attributes.find(a=>a.id===s.life_attr)||{}).name||'')}）の値です</div>` : '';
+  return `<div class="card dv-card">
+    <div class="dv-head"><div><h3>${esc(k.name)}</h3>
+      <div class="dv-badges"><span class="chip">${esc(k.media)}</span><span class="chip">${esc(k.bus)}</span><span class="chip">ディスク ${esc(k.number)}</span>
+      ${k.letters.map(l=>`<span class="chip">${esc(l)}:</span>`).join('')}</div></div>
+      <span class="verdict ${VCLS[k.verdict]||'v-unk'}">${esc(k.verdict)}</span></div>
+    <div class="dv-body">${ring}<div class="dv-kv">${kv.join('')}</div></div>
+    ${reasons}${detail}${note}
+    <div class="dv-note">${k.serial?`シリアル ${esc(k.serial)}　`:''}${k.firmware?`ファームウェア ${esc(k.firmware)}`:''}</div>
+  </div>`;
+}
+
+function renderVolumes(){
+  const d = DV.data; if(!d) return;
+  const an = d.analysis || {};
+  $('#t-vol').innerHTML = '<tr><th>ドライブ</th><th>種類</th><th>使用量</th><th>最後の最適化</th><th>状態</th><th>断片化</th></tr>' +
+    d.volumes.map(v => {
+      const used = v.size ? (v.size - v.free) / v.size : 0;
+      const lo = v.last_optimized, ago = lo ? daysAgo(lo.time) : null;
+      const kind = lo ? ({retrim:'TRIM', defrag:'デフラグ'}[lo.kind] || '最適化') : '';
+      const last = lo ? `<span class="${ago>30?'stale':''}" title="${esc(lo.message)}">${fmtDate(lo.time)}（${ago===0?'今日':ago+' 日前'}・${kind}）</span>` : '<span class="muted">記録なし</span>';
+      const media = v.media || '不明';
+      let state = media==='SSD' ? 'TRIM で最適化（デフラグ不要）' : media==='HDD' ? 'デフラグで最適化' : '–';
+      if(ago!=null && ago>30) state += '<br><span class="stale">1 か月以上最適化されていません</span>';
+      if(v.drive_type && v.drive_type!=='Fixed') state = `<span class="muted">${esc(v.drive_type)}</span>`;
+      const a = an[v.letter];
+      let frag;
+      if(a && a.state==='running') frag = `<span class="hint">分析中…（${Math.floor(Date.now()/1000 - a.started)} 秒）</span>`;
+      else if(a && a.state==='done'){ const r = a.result;
+        frag = `<b>${r.TotalPercentFragmentation}%</b> <span class="hint">（ファイル ${r.FilePercentFragmentation}%・空き領域 ${r.FreeSpacePercentFragmentation}%）</span>` +
+          (media==='HDD' ? (r.DefragRecommended ? '<br><span class="stale">デフラグをおすすめします</span>' : '<br><span class="okmsg">デフラグは不要です</span>')
+                         : '<br><span class="hint">SSD は断片化しても性能への影響はほとんどありません</span>');
+      } else if(a && a.state==='error') frag = `<span class="ngmsg">${esc(a.error)}</span>`;
+      else frag = '';
+      const btn = (v.fs==='NTFS' || v.fs==='ReFS' || v.fs==='FAT32' || v.fs==='exFAT') && d.admin && !(a && a.state==='running')
+        ? `<button class="btn sm" data-an="${esc(v.letter)}">${a && a.state==='done' ? '再分析' : '分析'}</button>` : (!d.admin ? '<span class="hint">管理者で分析可</span>' : '');
+      return `<tr><td><b>${esc(v.letter)}:</b> ${esc(v.label)} <span class="hint">${esc(v.fs)}</span></td><td>${esc(media)}</td>
+        <td><div class="ubar"><i style="width:${(used*100).toFixed(1)}%"></i></div><span class="hint">${fmtB(v.size - v.free)} / ${fmtB(v.size)}（空き ${fmtB(v.free)}）</span></td>
+        <td>${last}</td><td>${state}</td><td>${frag} ${btn}</td></tr>`;
+    }).join('');
+  $('#t-vol').querySelectorAll('[data-an]').forEach(b => b.onclick = async () => {
+    const r = await api('/api/diskhealth/analyze', {letter: b.dataset.an});
+    if(!r.ok){ alert(r.message); return; }
+    DV.data.analysis = DV.data.analysis || {}; DV.data.analysis[b.dataset.an] = r.status; renderVolumes();
+    if(!DV.timer) DV.timer = setInterval(pollAnalysis, 3000);
+  });
+}
+$('#btn-dv-refresh').onclick = () => loadDrives(true);
+$('#btn-dv-opt').onclick = () => api('/api/diskhealth/optimizer', {});
+$('#btn-dv-elev').onclick = async () => {
+  $('#btn-dv-elev').disabled = true;
+  const r = await api('/api/elevate', {});
+  if(!r.ok){ $('#btn-dv-elev').disabled = false; alert(r.message); }
 };
 })();
 </script>
