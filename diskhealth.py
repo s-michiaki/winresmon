@@ -326,9 +326,11 @@ def assess(disk):
                            ("uncorrectable", "回復不能セクタ")):
             if s.get(key):
                 bump(2, f"{label}が {s[key]} 個あります")
+    # 温度の目安：NVMe は 70℃台でも正常範囲のことが多い（ドライブ自身の温度警告は critical_warning で見る）
     temp = disk.get("temperature")
-    if temp is not None and temp >= 70:
-        bump(2, f"温度が高めです（{temp}℃）")
+    limit = 80 if s.get("kind") == "nvme" else 55 if disk.get("media") == "HDD" else 70
+    if temp is not None and temp >= limit:
+        bump(2, f"温度が高めです（{temp}℃、目安 {limit}℃ 未満）")
 
     if level == 0 and hs not in (0,) and life is None:
         return "不明", reasons or ["健康状態を取得できませんでした"]
