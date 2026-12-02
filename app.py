@@ -3,6 +3,7 @@ WinResMon - Windows リソースモニター
   - CPU / メモリ / ネットワーク / ディスクI/O のリアルタイム表示
   - ディレクトリごとのストレージ容量スキャン（スナップショット保存・過去時点の表示・比較）
   - 通信：どのアプリがどこと通信しているか（接続一覧・記録・国別マップ。netmon.py）
+  - ドライブ：SSD の残り寿命・SMART・健康状態、最適化（デフラグ / TRIM）の状況（diskhealth.py）
 
 依存: psutil（必須）, pywebview（専用ウィンドウ表示。無ければブラウザで開く）
 起動: python app.py            → 専用ウィンドウで開く
@@ -75,6 +76,7 @@ except ImportError:
 from gpu import GpuMonitor
 import fileops
 import netmon
+import diskhealth
 import secrets
 
 # 画面（index.html）にだけ埋め込む合言葉。他のサイトから localhost へ勝手に
@@ -434,6 +436,7 @@ def delete_snapshot(snap_id):
 collector = None
 scanner = Scanner()
 net = None  # netmon.NetMonitor
+drives = None  # diskhealth.DriveHealth
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -496,6 +499,13 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/snapshot":
             d = load_snapshot(q.get("id", [""])[0])
             self._json(d if d else {"error": "not found"}, 200 if d else 404)
+        elif p == "/api/drives":
+            # シリアル番号などを含むので、画面に埋め込んだ合言葉がある場合だけ返す
+            if not self._token_ok():
+                return self._json({"error": "forbidden"}, 403)
+            d = dict(drives.get(refresh=q.get("refresh", ["0"])[0] == "1"))
+            d["analysis"] = drives.analysis_status()
+            self._json(d)
         elif p.startswith("/api/net"):
             # 通信先はプライバシーに関わるので、画面に埋め込んだ合言葉がある場合だけ返す
             if not self._token_ok():
@@ -558,6 +568,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": bool(ok)})
         elif u.path == "/api/snapshot/delete":
             self._json({"ok": delete_snapshot(data.get("id", ""))})
+        elif u.path == "/api/drives/analyze":
+            try:
+                self._json({"ok": True, "status": drives.analyze(data.get("letter", ""))})
+            except (ValueError, PermissionError) as e:
+                self._json({"ok": False, "message": str(e)}, 400)
+        elif u.path == "/api/drives/optimizer":
+            # Windows の「ドライブの最適化」を開く（実行はユーザーがそこで行う）
+            try:
+                import subprocess
+                subprocess.Popen(["dfrgui.exe"])
+                self._json({"ok": True})
+            except OSError as e:
+                self._json({"ok": False, "message": str(e)}, 400)
         elif u.path == "/api/net/options":
             net.reverse_enabled = bool(data.get("reverse"))
             self._json({"ok": True})
@@ -599,7 +622,7 @@ def selftest():
     import urllib.request
     import urllib.parse
     import urllib.error
-    global collector, net
+    global collector, net, drives
     result = {"ok": False, "steps": []}
     try:
         collector = StatsCollector(0.5)
@@ -797,6 +820,40 @@ def selftest():
         assert any(i["name"].lower() == me.lower() for i in tg["items"]), "targets list"
         result["steps"].append(f"net geo ok db={c['db']['build']} top={c['top']['iso']}/{c['top']['name']} countries={len(c['rows'])}")
         net.close()
+
+        # --- ドライブ ---
+        drives = diskhealth.DriveHealth(admin)
+        try:
+            urllib.request.urlopen(base + "/api/drives", timeout=10)
+            raise AssertionError("/api/drives without token must be refused")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403, f"/api/drives without token: {e.code}"
+        dv = gett("/api/drives?refresh=1")
+        assert dv["disks"], f"no disks {dv['errors']}"
+        assert any(v["letter"] == "C" for v in dv["volumes"]), f"no C: volume {dv['volumes']}"
+        for d in dv["disks"]:
+            result["steps"].append(
+                f"drive {d['number']}: {d['name']} {d['media']}/{d['bus']} {d['size'] // 10**9}GB health={d['health_text']} "
+                f"verdict={d['verdict']} life={d['life_left']} temp={d['temperature']} poh={d['power_on_hours']} "
+                f"rel={'yes' if d['reliability'] else 'no'} smart={(d['smart'] or {}).get('kind')} smart_err={d['smart_error']}")
+        cvol = next(v for v in dv["volumes"] if v["letter"] == "C")
+        result["steps"].append(f"drives ok volumes={[v['letter'] for v in dv['volumes']]} trim={dv['trim']} "
+                               f"task={dv['task']} lastopt(C)={cvol['last_optimized']} errors={dv['errors']}")
+        assert dv["task"] is not None, "ScheduledDefrag task not found"
+        if admin:
+            st, r = post("/api/drives/analyze", {"letter": "C"})
+            assert st == 200 and r["ok"], f"analyze start {r}"
+            t0 = time.time()
+            while time.time() - t0 < 900:
+                a = gett("/api/drives")["analysis"].get("C", {})
+                if a.get("state") != "running":
+                    break
+                time.sleep(3)
+            assert a.get("state") == "done", f"analyze C: {a}"
+            ra = a["result"]
+            result["steps"].append(f"defrag analysis C: total={ra['TotalPercentFragmentation']}% "
+                                   f"file={ra['FilePercentFragmentation']}% recommended={ra['DefragRecommended']} "
+                                   f"({time.time() - t0:.0f}s)")
         import shutil as _sh
         _sh.rmtree(tmp, ignore_errors=True)
         result["ok"] = True
@@ -811,7 +868,7 @@ def selftest():
 
 
 def main():
-    global collector, net
+    global collector, net, drives
     if "--selftest" in sys.argv:
         sys.exit(selftest())
 
@@ -823,6 +880,7 @@ def main():
 
     collector = StatsCollector(1.0)
     net = netmon.NetMonitor(DATA_DIR, NETDATA_DIR, agent_exe=_agent_exe(), admin=is_admin())
+    drives = diskhealth.DriveHealth(is_admin())
     server = _make_server()
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"{APP_NAME} {APP_VERSION} 起動: {url}  データ: {DATA_DIR}")
