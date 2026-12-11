@@ -582,11 +582,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as e:
                 self._json({"ok": False, "message": str(e)}, 400)
         elif u.path == "/api/net/options":
-            if "reverse" in data:
-                net.reverse_enabled = bool(data.get("reverse"))
-            if "geoip_auto" in data:
-                net.set_geoip_auto(data.get("geoip_auto"))
-            self._json({"ok": True, "settings": net.settings})
+            net.reverse_enabled = bool(data.get("reverse"))
+            self._json({"ok": True})
         elif u.path == "/api/net/targets":
             self._json({"ok": True, "settings": net.save_settings(data.get("record_all", True), data.get("targets", []))})
         elif u.path == "/api/net/record/start":
@@ -788,25 +785,17 @@ def selftest():
             else:
                 result["steps"].append("net etw skipped (not admin)")
 
-            # 自動保存：記録中に途中経過が書かれ、停止時にも書かれる
-            ap = net.autosave()
-            assert ap and Path(ap).is_file() and Path(ap).parent.name == "autosave", f"autosave {ap}"
             st, r = post("/api/net/record/stop", {})
             assert st == 200 and r["status"]["count"] > 0, f"record stop {r}"
-            assert r["status"]["autosaved"] and Path(r["status"]["autosave_path"]).is_file(), f"autosave on stop {r}"
-            auto_path = Path(r["status"]["autosave_path"])
             st, rc = post("/api/net/record/save", {"format": "csv"})
             st2, rj = post("/api/net/record/save", {"format": "json"})
             assert rc["ok"] and rj["ok"], f"record save {rc} {rj}"
             csv_text = Path(rc["path"]).read_text(encoding="utf-8-sig")
             assert csv_text.startswith("プロセス名,") and me in csv_text, "csv content"
-            assert csv_text.splitlines()[0].endswith(",サービス"), "csv services column"
-            assert not auto_path.exists(), "autosave file should be removed after manual save"
             doc = json.loads(Path(rj["path"]).read_text(encoding="utf-8"))
             assert doc["targets"] == [me.lower()] and doc["destinations"], "json content"
             assert all(d["process"].lower() == me.lower() for d in doc["destinations"]), "target filter"
-            assert all("services" in d for d in doc["destinations"]), "json services"
-            result["steps"].append(f"net record ok ({rc['count']} destinations, autosave ok)")
+            result["steps"].append(f"net record ok ({rc['count']} destinations)")
 
             # 対象外のプロセスだけを選んだ場合は何も記録されない
             post("/api/net/record/start", {"record_all": False, "targets": ["no-such-process.exe"]})
@@ -829,30 +818,6 @@ def selftest():
         assert ips, "country ips"
         tg = gett("/api/net/targets")
         assert any(i["name"].lower() == me.lower() for i in tg["items"]), "targets list"
-
-        # サービス名：svchost.exe の PID にサービスが付く
-        net.services.refresh()
-        assert net.services.error is None, f"services {net.services.error}"
-        svc_pids = [p.pid for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower() == "svchost.exe"]
-        named = [pid for pid in svc_pids if net.services.get(pid)]
-        assert named, f"no services for svchost pids {svc_pids[:5]}"
-        snap = gett("/api/net")
-        assert all("svc" in x for x in snap["rows"]) and all("svc" in x for x in snap["procs"]), "svc field"
-        shown = sorted({n for x in snap["procs"] for n, _ in x["svc"]})[:6]
-        result["steps"].append(f"net services ok svchost={len(named)}/{len(svc_pids)} shown={shown}")
-
-        # GeoIP 自動更新の設定（既定はオフ。ここでは設定の保存だけ確認し、ダウンロードはしない）
-        assert net.settings["geoip_auto"] is False, "geoip_auto default must be off"
-        old_try = net.settings["geoip_last_try"]
-        net.settings["geoip_last_try"] = time.time()  # 直近に試したことにして実際の更新を抑止
-        st, r = post("/api/net/options", {"geoip_auto": True})
-        assert r["settings"]["geoip_auto"] is True and net.reverse_enabled is False, f"options {r}"
-        assert json.loads(net.settings_path.read_text(encoding="utf-8"))["geoip_auto"] is True, "settings file"
-        post("/api/net/options", {"geoip_auto": False})
-        net.settings["geoip_last_try"] = old_try
-        c2 = gett("/api/net/countries")
-        assert c2["db"]["auto"] is False and c2["db"]["age_days"] is not None, f"db info {c2['db']}"
-        result["steps"].append(f"net geoip auto setting ok (db age {c2['db']['age_days']} days)")
         result["steps"].append(f"net geo ok db={c['db']['build']} top={c['top']['iso']}/{c['top']['name']} countries={len(c['rows'])}")
         net.close()
 
@@ -934,10 +899,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         webview.create_window(f"{APP_NAME} - リソースモニター", url,
                               width=1400, height=900, min_size=(900, 600))
-        try:
-            webview.start()
-        finally:
-            net.shutdown()  # 記録中なら自動保存してから終了
+        webview.start()
         return
 
     if "--no-browser" not in sys.argv:
@@ -946,8 +908,6 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         print("終了します")
-    finally:
-        net.shutdown()
 
 
 if __name__ == "__main__":

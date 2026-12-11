@@ -163,7 +163,6 @@
   .tlist label{display:flex;gap:8px;align-items:center;padding:4px 10px;cursor:pointer;font-size:13px}
   .tlist label:hover{background:var(--panel2)}
   .tag-live{font-size:11px;color:var(--down)}
-  .svc{font-size:11px;color:var(--muted);margin-left:4px}
 </style>
 </head>
 <body>
@@ -370,7 +369,6 @@
       <span>IP Geolocation by <b>DB-IP</b>（CC BY 4.0）／ 地図：Natural Earth</span>
       <span style="flex:1"></span>
       <span id="geo-db-msg"></span>
-      <label title="オンにすると、データベースが1か月より古いときに DB-IP から自動でダウンロードします（オフの間は外部に接続しません）"><input type="checkbox" id="geo-auto"> 毎月自動で更新</label>
       <button class="btn sm" id="btn-geo-update">GeoIP データベースを更新</button>
     </div>
     <div class="hint" style="margin-top:4px">国の判定は IP アドレスの登録国です。CDN や Anycast（Cloudflare・Google など）の IP は、実際に通信しているサーバーの場所と異なることがあります。</div>
@@ -917,10 +915,6 @@ async function netTick(){
   renderProcs(); renderConns();
 }
 
-// svchost.exe などで動いているサービス名（多いときは先頭 2 つ + 件数）
-function svcShort(svc){ if(!svc || !svc.length) return ''; const n = svc.map(x=>x[0]); return n.length<=2 ? n.join(', ') : `${n.slice(0,2).join(', ')} ほか ${n.length-2}`; }
-function svcTitle(svc){ return (svc && svc.length) ? '\nサービス：\n' + svc.map(x=>`  ${x[0]}（${x[1]}）`).join('\n') : ''; }
-function svcCell(name, svc){ const t = svcShort(svc); return esc(name) + (t ? `<span class="svc">[${esc(t)}]</span>` : ''); }
 function visibleRow(r){
   if(r.proto==='UDP' && !$('#nf-udp').checked) return false;
   if(r.listen && !$('#nf-listen').checked) return false;
@@ -929,7 +923,6 @@ function visibleRow(r){
   if(NS.selPid!==null && r.pid!==NS.selPid) return false;
   const q = $('#net-q').value.trim().toLowerCase();
   if(q && !(r.proc.toLowerCase().includes(q) || r.remote.toLowerCase().includes(q) || (r.host||'').toLowerCase().includes(q)
-         || (r.svc||[]).some(x => x[0].toLowerCase().includes(q) || x[1].toLowerCase().includes(q))
          || r.local.toLowerCase().includes(q) || String(r.pid)===q)) return false;
   return true;
 }
@@ -945,8 +938,8 @@ function renderConns(){
   const shown = rows.slice(0, 600);
   const ag = (NS.data && NS.data.agent) || {};
   const head = '<tr>' + COLS.map(([k,l,c])=>`<th class="sort ${c||''}" data-k="${k}">${l}${s.k===k?(s.d>0?' ▲':' ▼'):''}</th>`).join('') + '</tr>';
-  $('#t-conn').innerHTML = head + shown.map(r=>`<tr class="${r.new?'cn-new':''} ${r.closed?'cn-closed':''}" title="${esc((r.path||'') + svcTitle(r.svc))}">
-    <td class="name">${svcCell(r.proc, r.svc)}</td><td class="num muted">${r.pid}</td><td>${r.proto}</td>
+  $('#t-conn').innerHTML = head + shown.map(r=>`<tr class="${r.new?'cn-new':''} ${r.closed?'cn-closed':''}" title="${esc(r.path||'')}">
+    <td class="name">${esc(r.proc)}</td><td class="num muted">${r.pid}</td><td>${r.proto}</td>
     <td class="mono">${esc(r.local)}</td><td class="mono">${esc(r.remote)}</td><td class="name">${esc(r.host||'')}</td>
     <td class="muted">${esc(r.state)}</td>
     <td class="num up">${r.up>=1?fmtRate(r.up):''}</td><td class="num down">${r.down>=1?fmtRate(r.down):''}</td>
@@ -961,8 +954,8 @@ function renderConns(){
 function renderProcs(){
   const ps = [...NS.procs].sort((a,b)=>(b.up+b.down)-(a.up+a.down) || b.conns-a.conns || a.name.localeCompare(b.name));
   $('#t-nproc').innerHTML = '<tr><th>プロセス</th><th class="num">接続</th><th class="num">↑</th><th class="num">↓</th><th></th></tr>' +
-    ps.map(p=>`<tr data-pid="${p.pid}" class="${NS.selPid===p.pid?'sel':''}" title="${esc((p.path||p.name)+'（PID '+p.pid+'）' + svcTitle(p.svc))}">
-      <td class="name" style="max-width:190px">${svcCell(p.name, p.svc)}</td><td class="num">${p.conns}</td>
+    ps.map(p=>`<tr data-pid="${p.pid}" class="${NS.selPid===p.pid?'sel':''}" title="${esc((p.path||p.name)+'（PID '+p.pid+'）')}">
+      <td class="name" style="max-width:190px">${esc(p.name)}</td><td class="num">${p.conns}</td>
       <td class="num up">${p.up>=1?fmtRate(p.up):''}</td><td class="num down">${p.down>=1?fmtRate(p.down):''}</td>
       <td><button class="iconbtn" data-add="${esc(p.name)}" title="記録対象に追加">🎯</button></td></tr>`).join('');
   $('#t-nproc').querySelectorAll('tr[data-pid]').forEach(tr => tr.onclick = e => {
@@ -998,9 +991,8 @@ function renderRecord(rec){
   b.classList.toggle('rec-on', rec.recording);
   $('#btn-rec-target').disabled = rec.recording;
   $('#btn-rec-save').disabled = rec.recording || !rec.has_data;
-  const auto = rec.autosaved ? `（自動保存 ${rec.autosaved}）` : '';
-  $('#rec-status').textContent = rec.recording ? `記録中 ${hms(rec.elapsed)}　宛先 ${rec.count} 件${auto}`
-    : rec.has_data ? `記録済み ${rec.started.slice(11)}〜${(rec.stopped||'').slice(11)}　宛先 ${rec.count} 件${rec.autosave_path?auto:''}` : '';
+  $('#rec-status').textContent = rec.recording ? `記録中 ${hms(rec.elapsed)}　宛先 ${rec.count} 件`
+    : rec.has_data ? `記録済み ${rec.started.slice(11)}〜${(rec.stopped||'').slice(11)}　宛先 ${rec.count} 件` : '';
 }
 $('#btn-rec').onclick = async () => {
   const rec = NS.data && NS.data.record;
@@ -1024,7 +1016,6 @@ function openSaveDialog(rec){
         <div><b>CSV</b>（おすすめ）<div class="hint">Excel でそのまま開けます。プロセス × 宛先ごとに 1 行です。</div></div></label>
       <label class="opt" id="opt-json"><input type="radio" name="rfmt" value="json">
         <div><b>JSON</b><div class="hint">記録期間や対象プロセスなどの情報も含みます。プログラムで処理する場合に。</div></div></label>
-      <div class="hint" style="margin-top:8px">記録中は 5 分ごとと停止時に「net_records\\autosave」へ自動保存しています。ここで保存すると、その自動保存ファイルは削除されます。</div>
       <div id="rsave-msg" style="margin-top:10px"></div>
     </div>
     <div class="foot"><span class="hint" style="margin-right:auto">保存先：データフォルダ\\net_records</span>
@@ -1135,9 +1126,6 @@ async function loadGeo(){
   $('#geo-top-d').textContent = g.top ? `${fmtMetric(g.top.value)}・全体の ${(g.top.share*100).toFixed(1)}%` : '';
   $('#geo-sum').textContent = `${g.rows.length} か国・地域 / 宛先 ${g.ip_count.toLocaleString()} IP / ${g.since} から集計`;
   $('#geo-db').textContent = g.db.build ? `GeoIP：DB-IP Country Lite（${g.db.build} 版）` : `GeoIP：${g.db.error||'-'}`;
-  $('#geo-auto').checked = !!g.db.auto;
-  if(g.db.updating) $('#geo-db-msg').textContent = '自動更新中…';
-  else if(g.db.auto_message && !NS.geoManualMsg) $('#geo-db-msg').textContent = g.db.auto_message;
   NS.geoChart.setOption({series:[{data: g.rows.filter(r=>r.value>0).map(r => ({name:r.iso, value:r.value, raw:r,
     selected: r.iso===NS.geoIso, itemStyle:{areaColor: rampColor(logT(r.value, g.max))}}))}]});
   $('#geo-rank').innerHTML = g.rows.map((r,i)=>{ const c = r.value>0 ? rampColor(logT(r.value, g.max)) : '#3a3c43';
@@ -1170,12 +1158,7 @@ $('#btn-geo-reset').onclick = async () => { if(!confirm('国別の集計をリ�
 $('#btn-geo-update').onclick = async () => {
   $('#btn-geo-update').disabled = true; $('#geo-db-msg').textContent = 'ダウンロード中…';
   const r = await api('/api/net/geoip/update', {});
-  NS.geoManualMsg = true;
   $('#geo-db-msg').textContent = r.message; $('#btn-geo-update').disabled = false; loadGeo();
-};
-$('#geo-auto').onchange = async () => {
-  await api('/api/net/options', {geoip_auto: $('#geo-auto').checked});
-  NS.geoManualMsg = false; loadGeo();
 };
 })();
 </script>

@@ -5,8 +5,6 @@ WinResMon「通信」タブ：どのアプリが、どこと、どれくらい�
   - 通信量・DNS 名：補助プログラム WinResMonNetAgent.exe（ETW、管理者権限が必要）
   - 記録：開始〜停止までに通信した宛先を集計して CSV / JSON に保存（対象プロセスを選べる）
   - 国別：宛先 IP → 国（DB-IP Country Lite）で集計し、地図とランキングに使う
-  - サービス名：svchost.exe などの中で動いている Windows サービスを PID から引いて表示する
-  - 自動保存：記録中は一定間隔で net_records\autosave に保存し、落ちても記録が残るようにする
 
 旧 NetWatch（C# / WPF）の機能を WinResMon に統合したもの。
 """
@@ -35,10 +33,6 @@ except ImportError:  # GeoIP なしでも他の機能は動かす
 CLOSED_LINGER = 5.0   # 閉じた接続を薄く表示しておく秒数
 NEW_HIGHLIGHT = 3.0   # 新しい接続をハイライトする秒数
 SHORT_LIVED = "(短命)"
-AUTOSAVE_INTERVAL = 300        # 記録中の自動保存の間隔（秒）
-SERVICE_REFRESH = 60           # PID → サービス名の取り直し間隔（秒）
-GEOIP_MAX_AGE_DAYS = 32        # 自動更新：これより古い GeoIP データベースを更新する
-GEOIP_RETRY_HOURS = 24         # 自動更新：失敗したときに次に試すまでの時間
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -127,63 +121,6 @@ def running_process_names():
             continue
     names.discard("")
     return names
-
-
-# ---------------------------------------------------------------------------
-# PID → Windows サービス（svchost.exe の中身を見分ける）
-# ---------------------------------------------------------------------------
-class ServiceMap:
-    """実行中のサービスを PID ごとにまとめる。取得は裏のスレッドで SERVICE_REFRESH 秒ごとに行う"""
-
-    def __init__(self, refresh=SERVICE_REFRESH):
-        self.available = hasattr(psutil, "win_service_iter")
-        self.refresh_sec = refresh
-        self._map = {}                 # pid -> [(サービス名, 表示名), ...]
-        self._time = 0.0
-        self._busy = False
-        self.lock = threading.Lock()
-        self.error = None
-
-    def refresh(self):
-        """今すぐ取り直す（呼び出し元のスレッドで実行）"""
-        if not self.available:
-            return
-        m = {}
-        try:
-            for svc in psutil.win_service_iter():
-                try:
-                    pid = svc.pid()
-                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-                    continue
-                if pid:
-                    m.setdefault(pid, []).append((svc.name(), svc.display_name() or svc.name()))
-            self.error = None
-        except Exception as e:  # 取得できなくても通信タブ自体は動かす
-            self.error = str(e)
-        for v in m.values():
-            v.sort(key=lambda x: x[0].lower())
-        with self.lock:
-            self._map = m
-            self._time = time.time()
-            self._busy = False
-
-    def _kick(self):
-        with self.lock:
-            if self._busy or time.time() - self._time < self.refresh_sec:
-                return
-            self._busy = True
-        threading.Thread(target=self.refresh, daemon=True).start()
-
-    def get(self, pid):
-        """[(サービス名, 表示名), ...]。古ければ裏で取り直す（今回は手元の結果を返す）"""
-        if not self.available or not pid:
-            return []
-        self._kick()
-        with self.lock:
-            return list(self._map.get(pid, ()))
-
-    def names(self, pid):
-        return [n for n, _ in self.get(pid)]
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +213,6 @@ class GeoIp:
         self.lock = threading.Lock()
         self.reader = None
         self.build_date = None
-        self.build_epoch = None
         self.error = None
         self._cache = {}
         self._open()
@@ -292,18 +228,11 @@ class GeoIp:
                             key=lambda p: p.stat().st_mtime, reverse=True):
                 try:
                     self.reader = maxminddb.open_database(str(p), maxminddb.MODE_MEMORY)
-                    self.build_epoch = self.reader.metadata().build_epoch
-                    self.build_date = datetime.fromtimestamp(self.build_epoch).strftime("%Y-%m-%d")
+                    self.build_date = datetime.fromtimestamp(self.reader.metadata().build_epoch).strftime("%Y-%m-%d")
                     return
                 except Exception as e:
                     self.error = str(e)
             self.error = self.error or "GeoIP データベースが見つかりません"
-
-    def age_days(self):
-        """読み込んでいるデータベースが作られてからの日数（無ければ None）"""
-        if not self.build_epoch:
-            return None
-        return max(0.0, (time.time() - self.build_epoch) / 86400)
 
     def lookup(self, ip):
         """(ISO コード, 国名)"""
@@ -365,13 +294,10 @@ class Recorder:
         self.with_traffic = False
         self._recs = {}
         self._rejected = set()
-        self.autosaved_at = None       # 最後に自動保存した時刻
-        self.autosave_path = None      # 自動保存ファイル（手動で保存したら消す）
 
     def start(self, targets, with_traffic):
         with self.lock:
             self._recs, self._rejected = {}, set()
-            self.autosaved_at = self.autosave_path = None
             self.targets = None if targets is None else {t.lower() for t in targets}
             self.with_traffic = with_traffic
             self.started, self.stopped = datetime.now(), None
@@ -394,7 +320,6 @@ class Recorder:
                 return None
             now = datetime.now()
             r = self._recs[key] = {"pid": pid, "proto": proto, "ip": ra, "port": rp, "name": name, "exe": exe,
-                                   "svc": tuple(names.services(pid)),
                                    "host": None, "first": now, "last": now, "sent": 0, "recv": 0, "locals": set()}
         return r
 
@@ -430,9 +355,7 @@ class Recorder:
                     "elapsed": (((self.stopped or datetime.now()) - self.started).total_seconds()
                                 if self.started else 0),
                     "targets": sorted(self.targets) if self.targets is not None else None,
-                    "has_data": self.started is not None,
-                    "autosaved": self.autosaved_at.strftime("%H:%M:%S") if self.autosaved_at else None,
-                    "autosave_path": self.autosave_path}
+                    "has_data": self.started is not None}
 
     def summary(self, host_of):
         """同じ実行ファイル × 宛先 を 1 行にまとめる"""
@@ -441,9 +364,8 @@ class Recorder:
             for r in self._recs.values():
                 if not r["host"]:
                     r["host"] = host_of(r["ip"])
-                # svchost.exe はサービスごとに別の行にする
-                k = ((r["exe"] or r["name"]).lower(), r["svc"], r["proto"], r["ip"], r["port"])
-                g = groups.setdefault(k, {"name": r["name"], "exe": r["exe"], "svc": r["svc"], "pids": set(), "proto": r["proto"],
+                k = ((r["exe"] or r["name"]).lower(), r["proto"], r["ip"], r["port"])
+                g = groups.setdefault(k, {"name": r["name"], "exe": r["exe"], "pids": set(), "proto": r["proto"],
                                           "ip": r["ip"], "port": r["port"], "host": None, "first": r["first"],
                                           "last": r["last"], "conns": 0, "sent": 0, "recv": 0})
                 g["pids"].add(r["pid"])
@@ -461,16 +383,10 @@ class Recorder:
         rows = self.summary(host_of)
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"NetRecord_{(self.started or datetime.now()):%Y%m%d_%H%M%S}.{'json' if fmt == 'json' else 'csv'}"
-        # 一時ファイルに書いてから置き換える（自動保存の途中で落ちても前回の分が残る）
-        tmp = path.with_name(path.name + ".tmp")
-        self._write(tmp, fmt, rows)
-        os.replace(tmp, path)
-        return str(path), len(rows)
-
-    def _write(self, path, fmt, rows):
+        stamp = (self.started or datetime.now()).strftime("%Y%m%d_%H%M%S")
         tf = "%Y-%m-%d %H:%M:%S"
         if fmt == "json":
+            path = folder / f"NetRecord_{stamp}.json"
             doc = {"tool": "WinResMon", "startedAt": self.started.isoformat() if self.started else None,
                    "stoppedAt": self.stopped.isoformat() if self.stopped else None,
                    "trafficMeasured": self.with_traffic,
@@ -479,18 +395,19 @@ class Recorder:
                                      "protocol": g["proto"], "remoteIp": g["ip"], "remotePort": g["port"],
                                      "host": g["host"], "firstSeen": g["first"].isoformat(),
                                      "lastSeen": g["last"].isoformat(), "connections": g["conns"],
-                                     "sentBytes": g["sent"], "receivedBytes": g["recv"],
-                                     "services": list(g["svc"])} for g in rows]}
+                                     "sentBytes": g["sent"], "receivedBytes": g["recv"]} for g in rows]}
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         else:
+            path = folder / f"NetRecord_{stamp}.csv"
             with open(path, "w", newline="", encoding="utf-8-sig") as f:  # BOM 付きで Excel でも文字化けしない
                 w = csv.writer(f)
                 w.writerow(["プロセス名", "実行ファイル", "PID", "プロトコル", "リモートIP", "リモートポート", "ホスト名",
-                            "初回", "最終", "接続数", "送信バイト", "受信バイト", "サービス"])
+                            "初回", "最終", "接続数", "送信バイト", "受信バイト"])
                 for g in rows:
                     w.writerow([g["name"], g["exe"] or "", " ".join(map(str, sorted(g["pids"]))), g["proto"],
                                 g["ip"], g["port"], g["host"] or "", g["first"].strftime(tf), g["last"].strftime(tf),
-                                g["conns"], g["sent"], g["recv"], " ".join(g["svc"])])
+                                g["conns"], g["sent"], g["recv"]])
+        return str(path), len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -540,13 +457,11 @@ class NetMonitor:
     def __init__(self, data_dir, netdata_dir, agent_exe=None, admin=False, interval=1.0, start=True):
         self.data_dir = Path(data_dir)
         self.records_dir = self.data_dir / "net_records"
-        self.autosave_dir = self.records_dir / "autosave"
         self.settings_path = self.data_dir / "net_settings.json"
         self.interval = interval
         self.admin = admin
         self.lock = threading.Lock()
         self.names = ProcNames()
-        self.services = ServiceMap()
         self.pid_names = {}            # 終了したプロセスの名前を残す
         self.geo = GeoIp(netdata_dir, data_dir)
         self.recorder = Recorder()
@@ -560,73 +475,29 @@ class NetMonitor:
         self._latest = {"rows": [], "procs": [], "time": 0}
         self._prev_t = time.time()
         self._first = True
-        self._geo_updating = False
-        self.geo_auto_message = None
         self.settings = self._load_settings()
         if admin:
             self.agent.start()
         if start:
-            threading.Thread(target=self.services.refresh, daemon=True).start()
             threading.Thread(target=self._loop, daemon=True).start()
 
     # ----- 設定（記録対象） -----
-    DEFAULT_SETTINGS = {"record_all": True, "targets": [], "geoip_auto": False, "geoip_last_try": 0}
-
     def _load_settings(self):
-        st = dict(self.DEFAULT_SETTINGS)
         try:
             d = json.loads(self.settings_path.read_text(encoding="utf-8"))
-            st.update(record_all=bool(d.get("record_all", True)),
-                      targets=[t for t in d.get("targets", []) if isinstance(t, str)],
-                      geoip_auto=bool(d.get("geoip_auto", False)),
-                      geoip_last_try=float(d.get("geoip_last_try", 0) or 0))
+            return {"record_all": bool(d.get("record_all", True)),
+                    "targets": [t for t in d.get("targets", []) if isinstance(t, str)]}
         except Exception:
-            pass
-        return st
+            return {"record_all": True, "targets": []}
 
-    def _write_settings(self):
+    def save_settings(self, record_all, targets):
+        self.settings = {"record_all": bool(record_all), "targets": sorted({t for t in targets if isinstance(t, str) and t})}
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             self.settings_path.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
             pass
-
-    def save_settings(self, record_all, targets):
-        self.settings = {**self.settings, "record_all": bool(record_all),
-                         "targets": sorted({t for t in targets if isinstance(t, str) and t})}
-        self._write_settings()
         return self.settings
-
-    def set_geoip_auto(self, enabled):
-        self.settings = {**self.settings, "geoip_auto": bool(enabled)}
-        self._write_settings()
-        if enabled:
-            self.maybe_update_geoip()
-        return self.settings
-
-    # ----- GeoIP の自動更新（既定はオフ。オンにしたときだけ外部に接続する） -----
-    def maybe_update_geoip(self, force_check=False):
-        """自動更新がオンで、データベースが古く、前回の試行から時間が経っていれば裏で更新する"""
-        if not self.settings.get("geoip_auto") or self._geo_updating:
-            return False
-        age = self.geo.age_days()
-        if age is not None and age < GEOIP_MAX_AGE_DAYS:
-            return False
-        if not force_check and time.time() - self.settings.get("geoip_last_try", 0) < GEOIP_RETRY_HOURS * 3600:
-            return False
-        self._geo_updating = True
-        self.settings = {**self.settings, "geoip_last_try": time.time()}
-        self._write_settings()
-
-        def run():
-            try:
-                self.geo_auto_message = "自動更新：" + self.geo.update()
-            except Exception as e:
-                self.geo_auto_message = f"自動更新に失敗しました：{e}"
-            finally:
-                self._geo_updating = False
-        threading.Thread(target=run, daemon=True).start()
-        return True
 
     def target_candidates(self):
         with self.lock:
@@ -652,33 +523,10 @@ class NetMonitor:
 
     def record_stop(self):
         self.recorder.stop()
-        self.autosave()  # 保存せずに閉じても記録が残るように
         return self.recorder.status()
 
     def record_save(self, fmt):
-        res = self.recorder.save(self.records_dir, "json" if fmt == "json" else "csv", self.host_of)
-        # 手動で保存できたら、その記録の自動保存ファイルは不要
-        auto = self.recorder.autosave_path
-        if auto:
-            try:
-                Path(auto).unlink()
-            except OSError:
-                pass
-            self.recorder.autosave_path = None
-        return res
-
-    def autosave(self):
-        """記録の途中経過を net_records\\autosave に CSV で保存（同じ記録は同じファイルを上書き）"""
-        if not self.recorder.started or self.recorder.count() == 0:
-            return None
-        try:
-            path, _ = self.recorder.save(self.autosave_dir, "csv", self.host_of)
-        except OSError as e:
-            print("net autosave error:", e)
-            return None
-        self.recorder.autosaved_at = datetime.now()
-        self.recorder.autosave_path = path
-        return path
+        return self.recorder.save(self.records_dir, "json" if fmt == "json" else "csv", self.host_of)
 
     # ----- ホスト名 -----
     def host_of(self, ip):
@@ -710,17 +558,10 @@ class NetMonitor:
 
     # ----- 1 秒ごとの採取 -----
     def _loop(self):
-        last_hourly = 0.0
         while True:
             time.sleep(self.interval)
             try:
                 self.sample()
-                rec = self.recorder
-                if rec.recording and (datetime.now() - (rec.autosaved_at or rec.started)).total_seconds() >= AUTOSAVE_INTERVAL:
-                    self.autosave()
-                if time.time() - last_hourly >= 3600:
-                    last_hourly = time.time()
-                    self.maybe_update_geoip()
             except Exception as e:  # 採取失敗でスレッドを止めない
                 print("net error:", e)
 
@@ -808,20 +649,12 @@ class NetMonitor:
                 if ip and not row["host"]:
                     row["host"] = self.host_of(ip)
 
-            # 4) プロセス別（svchost.exe などはサービス名も付ける）
-            svc_cache = {}
-
-            def svc_of(pid):
-                if pid not in svc_cache:
-                    svc_cache[pid] = self.services.get(pid)
-                return svc_cache[pid]
-
+            # 4) プロセス別
             procs = {}
             for row in self._rows.values():
                 if row["closed"]:
                     continue
                 p = procs.setdefault(row["pid"], {"pid": row["pid"], "name": row["proc"], "path": row["path"],
-                                                  "svc": svc_of(row["pid"]),
                                                   "conns": 0, "remotes": set(), "up": 0.0, "down": 0.0})
                 if not (row["listen"] or row["timewait"]):
                     p["conns"] += 1
@@ -839,8 +672,7 @@ class NetMonitor:
                 if pid not in procs:
                     del self._proc_bytes[pid]
 
-            rows = [{**{k: v for k, v in r.items() if not k.startswith("_") and k not in ("closed_at", "initial", "udp_remote_ip")},
-                     "svc": svc_of(r["pid"])}
+            rows = [{k: v for k, v in r.items() if not k.startswith("_") and k not in ("closed_at", "initial", "udp_remote_ip")}
                     for r in self._rows.values()]
             self._latest = {"time": now, "rows": rows, "procs": plist}
             self._first = False
@@ -895,10 +727,7 @@ class NetMonitor:
         return {"metric": metric, "rows": rows, "total": total, "max": rows[0]["value"] if rows else 0,
                 "top": top, "since": self.stats.since.strftime("%m/%d %H:%M"),
                 "ip_count": sum(r["ips"] for r in rows),
-                "db": {"build": self.geo.build_date, "error": self.geo.error,
-                       "age_days": None if self.geo.age_days() is None else round(self.geo.age_days()),
-                       "auto": bool(self.settings.get("geoip_auto")), "updating": self._geo_updating,
-                       "auto_message": self.geo_auto_message}}
+                "db": {"build": self.geo.build_date, "error": self.geo.error}}
 
     def country_ips(self, iso, include_local=False):
         out = []
@@ -913,13 +742,6 @@ class NetMonitor:
     def close(self):
         self.agent.stop()
 
-    def shutdown(self):
-        """アプリ終了時：記録中なら途中経過を自動保存してから補助プログラムを止める"""
-        if self.recorder.recording:
-            self.recorder.stop()
-            self.autosave()
-        self.close()
-
 
 class _Names:
     """記録用：最初に見つけたときにプロセス名を引く（すぐ終了するプロセスでも名前が残るように）"""
@@ -929,6 +751,3 @@ class _Names:
 
     def get(self, pid):
         return self.mon._name(pid)
-
-    def services(self, pid):
-        return self.mon.services.names(pid)
