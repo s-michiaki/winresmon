@@ -176,12 +176,18 @@ begin
   else
     Log('WRM: could not start uninstaller, error ' + IntToStr(RC));
 
-  // アンインストーラーは自分の複製を作って動くため、登録が消えるまで待つ
-  for i := 1 to 60 do
+  // アンインストーラーは自分の複製を作って動き、最後に unins000.exe 自体を消す。
+  // 登録が消えたあとも後片付けが続くので、旧アンインストーラーのファイルが消えるまで待つ
+  // （待たないと、新しくインストールしたアンインストーラーまで消されてしまう）
+  for i := 1 to 120 do
   begin
-    if not RegValueExists(PrevRoot, UninstKey, 'UninstallString') then Break;
+    if (not RegValueExists(PrevRoot, UninstKey, 'UninstallString')) and
+       (not FileExists(RemoveQuotes(PrevCmd))) then Break;
     Sleep(500);
   end;
+  Sleep(1500);
+  if FileExists(RemoveQuotes(PrevCmd)) then
+    Log('WRM: old uninstaller file still exists: ' + PrevCmd);
 
   if RegValueExists(PrevRoot, UninstKey, 'UninstallString') then
   begin

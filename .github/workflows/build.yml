@@ -116,11 +116,16 @@ jobs:
           if ($text -notmatch "WRM: previous version removed") { throw "previous version was not uninstalled" }
           if (-not $running.HasExited) { throw "app is still running after upgrade" }
           if (-not (Test-Path "$dir\WinResMon.exe")) { throw "reinstall failed" }
+          Start-Sleep 10   # 旧アンインストーラーの後片付けが遅れて新しいファイルを消さないか確認
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6C3B7E2A-9D41-4F2B-8A57-1E0D5C9B7A31}_is1"
+          $unins = (Get-ItemProperty $key -ErrorAction Stop).UninstallString.Trim('"')
+          if (-not (Test-Path $unins)) { throw "uninstaller of the new install is missing: $unins" }
+          Write-Host "new uninstaller present: $unins"
           $p = Start-Process "$dir\WinResMon.exe" -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "selftest after upgrade failed" }
           Write-Host "upgrade (uninstall previous + reinstall) OK"
 
-          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Process $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
           Start-Sleep 3
           if (Test-Path "$dir\WinResMon.exe") { throw "uninstall failed" }
           Write-Host "install / selftest / uninstall OK"
