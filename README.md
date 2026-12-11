@@ -11,7 +11,8 @@ Windows のリソース状況を可視化するデスクトップアプリです
   - ドライブごとの最後の最適化（TRIM / デフラグ）、自動最適化のスケジュール、TRIM の設定、断片化の分析
 - **通信**：どのアプリが、どこと、どれくらい通信しているかをリアルタイム表示（旧 NetWatch を統合）
   - 接続一覧（TCP / UDP・IPv4 / IPv6）：プロセス・PID・宛先・状態・ホスト名・送受信速度と累計。プロセスで絞り込み、検索
-  - 通信先の記録：「● 記録開始」〜「■ 停止して保存」の間に通信した宛先を集計し、CSV（Excel 対応）/ JSON で保存。記録するプロセスを複数選択可
+  - 通信先の記録：「● 記録開始」〜「■ 停止して保存」の間に通信した宛先を集計し、CSV（Excel 対応）/ JSON で保存。記録するプロセスを複数選択可。記録中は 5 分ごとに自動保存
+  - svchost.exe などは、中で動いている Windows サービス名も表示
   - 国別マップ：宛先 IP の国を判定し、どの国と多く通信しているかを世界地図とランキングで表示
 
 ## インストール
@@ -41,7 +42,8 @@ Windows のリソース状況を可視化するデスクトップアプリです
 - 管理者権限のときは、同梱の補助プログラム `WinResMonNetAgent.exe` が ETW（Event Tracing for Windows）で通信量と DNS 名を取得します。WinResMon を閉じると一緒に終了します
 - 記録は `%LOCALAPPDATA%\WinResMon\net_records` に保存されます。記録対象の選択は次回起動時も引き継がれます
 - 記録と国別の集計は、画面の表示フィルタとは関係なく、ループバック以外のすべての通信を対象にします
-- 国の判定には [DB-IP](https://db-ip.com) の IP to Country Lite（CC BY 4.0）を同梱しています。「GeoIP データベースを更新」で最新版を `%LOCALAPPDATA%\WinResMon` にダウンロードできます
+- 国の判定には [DB-IP](https://db-ip.com) の IP to Country Lite（CC BY 4.0）を同梱しています。「GeoIP データベースを更新」で最新版を `%LOCALAPPDATA%\WinResMon` にダウンロードできます。「毎月自動で更新」をオンにすると、1 か月より古いときに自動で更新します（既定はオフ。オフの間は自動で外部に接続しません）
+- 記録中は 5 分ごとと停止時に `%LOCALAPPDATA%\WinResMon\net_records\autosave` へ自動保存します。手動で保存すると、その自動保存ファイルは削除されます
 - 国の判定は IP アドレスの登録国です。CDN や Anycast（Cloudflare・Google など）の IP は、実際に通信しているサーバーの場所と異なることがあります
 - 地図データ：Made with [Natural Earth](https://www.naturalearthdata.com)（パブリックドメイン）。ライセンス表記は `netdata/THIRD-PARTY-NOTICES.txt`
 
