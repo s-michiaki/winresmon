@@ -102,6 +102,24 @@ jobs:
           $env:WINRESMON_DATA = "$env:RUNNER_TEMP\wrm-data2"
           $p = Start-Process "$dir\WinResMon.exe" -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installed exe selftest failed" }
+
+          # 前のバージョンが入っていて、しかも起動中の状態で、もう一度インストールする
+          $running = Start-Process "$dir\WinResMon.exe" -ArgumentList "--no-browser" -PassThru
+          Start-Sleep 5
+          if ($running.HasExited) { throw "app did not stay running for the upgrade test" }
+          $log = "$env:RUNNER_TEMP\setup-upgrade.log"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=`"$dir`"","/LOG=`"$log`"" -Wait
+          Get-Content $log | Select-String "WRM:" | ForEach-Object { Write-Host $_.Line }
+          $text = Get-Content $log -Raw
+          if ($text -notmatch "WRM: previous version .* found") { throw "previous version was not detected" }
+          if ($text -notmatch "WRM: stopping running app") { throw "running app was not stopped" }
+          if ($text -notmatch "WRM: previous version removed") { throw "previous version was not uninstalled" }
+          if (-not $running.HasExited) { throw "app is still running after upgrade" }
+          if (-not (Test-Path "$dir\WinResMon.exe")) { throw "reinstall failed" }
+          $p = Start-Process "$dir\WinResMon.exe" -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "selftest after upgrade failed" }
+          Write-Host "upgrade (uninstall previous + reinstall) OK"
+
           Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
           Start-Sleep 3
           if (Test-Path "$dir\WinResMon.exe") { throw "uninstall failed" }
